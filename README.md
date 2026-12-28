@@ -58,6 +58,40 @@ In a dedicated environment reinstall the trusted project from its root
 with that environment's `python -m pip install -e .` and rerun the check.
 Reinstalling into a shared environment may break another worktree.
 
+## Check static paths for editors
+
+An editable install can work at runtime and still be invisible to a
+static analyzer. See [setuptools issue 3518](https://github.com/pypa/setuptools/issues/3518).
+Add this optional check if your project expects simple path entries.
+
+```sh
+python3 -I editable_origin_check.py .venv/lib/python3.12/site-packages \
+  --expect demo-origin . --static-pth
+```
+
+After each origin matches, the checker reads the distribution's RECORD
+CSV and looks for top-level, non-hidden .pth files. It requires at least
+one directory line overall. Every path must be an existing directory
+lexically inside the project root or the root itself. Relative entries
+start at site-packages. Parent traversals are rejected. Import lines
+produce `dynamic-pth` without executing code, even if static paths
+are also present. Filesystem aliases are outside the check.
+Use trusted local files only.
+
+Missing records, absent declarations and deleted files produce
+`no-record`, `no-pth` and `missing-pth` respectively. Other findings
+include `empty-pth`, `outside-root` and `missing-directory`.
+Use UTF-8 RECORD files up to 8 MiB and UTF-8 .pth files up to 64 KiB.
+Malformed input can give `invalid-metadata`.
+
+In a Windows flat-layout fixture with setuptools 84.2.1, the default
+editable hook allowed Python imports but Pyright 1.1.414 reported a
+missing import. A static path from the same backend in compatibility
+mode worked in both. Backend support varies. Check your editor's
+environment and source search paths before changing packaging.
+Dynamic hooks are valid for runtime use. This option checks a specific
+path policy and cannot guarantee successful static analysis.
+
 ## Scope
 
 * Reads modern dist-info directory names and

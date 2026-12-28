@@ -1,5 +1,7 @@
 """Check installed editable project roots without running the target environment."""
 import argparse
+import csv
+import io
 import json
 import os
 from pathlib import Path
@@ -74,16 +76,69 @@ def inspect(info, expected):
     return "match" if local_path(obj["url"]) == expected else "wrong-root"
 
 
-def audit(site, requests):
+def read_local(file, limit):
+    if not stat.S_ISREG(file.lstat().st_mode):
+        raise ValueError
+    with file.open("rb") as stream:
+        data = stream.read(limit + 1)
+    if len(data) > limit:
+        raise ValueError
+    return data.decode("utf-8-sig")
+
+
+def static_paths(info, root):
+    try:
+        record = read_local(info / "RECORD", 8 * 1024 * 1024)
+    except FileNotFoundError:
+        return "no-record"
+    names = set()
+    for row in csv.reader(io.StringIO(record, newline=""), strict=True):
+        if len(row) != 3:
+            raise ValueError
+        name = row[0]
+        if name.endswith(".pth") and "/" not in name and "\\" not in name:
+            if ":" in name or "\0" in name:
+                raise ValueError
+            if not name.startswith("."):
+                names.add(name)
+    if not names:
+        return "no-pth"
+    has_path = False
+    for name in sorted(names):
+        try:
+            text = read_local(info.parent / name, 65536)
+        except FileNotFoundError:
+            return "missing-pth"
+        for line in io.StringIO(text, newline=None):
+            if line.startswith(("import ", "import\t")):
+                return "dynamic-pth"
+            if line.startswith("#") or not line.strip():
+                continue
+            entry = Path(line.rstrip())
+            if entry.drive and not entry.is_absolute():
+                return "outside-root"
+            if ".." in entry.parts or (os.name == "nt" and ":" in str(entry)[len(entry.drive):]):
+                return "outside-root"
+            folder = info.parent / entry
+            if not folder.is_relative_to(root):
+                return "outside-root"
+            if not folder.is_dir():
+                return "missing-directory"
+            has_path = True
+    return "match" if has_path else "empty-pth"
+
+
+
+def audit(site, requests, static=False):
     wanted = {}
     for name, root in requests:
         key = canonical(name)
         path = Path(os.path.abspath(root))
         if not root or not path.is_dir() or key in wanted:
             raise ValueError
-        wanted[key] = local_path(path.as_uri())
+        wanted[key] = (local_path(path.as_uri()), path)
     found = {key: [] for key in wanted}
-    for entry in Path(site).iterdir():
+    for entry in Path(os.path.abspath(site)).iterdir():
         if not entry.name.lower().endswith(".dist-info"):
             continue
         name, sep, version = entry.name[:-10].rpartition("-")
@@ -102,8 +157,11 @@ def audit(site, requests):
             status = "ambiguous"
         else:
             try:
-                status = inspect(entries[0], wanted[name])
-            except (ValueError, RecursionError):
+                expected, root = wanted[name]
+                status = inspect(entries[0], expected)
+                if static and status == "match":
+                    status = static_paths(entries[0], root)
+            except (ValueError, RecursionError, csv.Error):
                 status = "invalid-metadata"
         rows.append({"name": name, "status": status})
     return rows
@@ -114,10 +172,12 @@ def main():
     parser.add_argument("site", help="one site-packages directory")
     parser.add_argument("--expect", nargs=2, action="append", required=True,
                         metavar=("DISTRIBUTION", "ROOT"))
+    parser.add_argument("--static-pth", action="store_true",
+                        help="require recorded static .pth directories inside each root")
     parser.add_argument("--json", action="store_true")
     args = parser.parse_args()
     try:
-        rows = audit(args.site, args.expect)
+        rows = audit(args.site, args.expect, args.static_pth)
     except (OSError, ValueError, OverflowError):
         print("Check site access, unique distribution names and existing local roots.",
               file=sys.stderr)

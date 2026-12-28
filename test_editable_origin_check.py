@@ -39,6 +39,55 @@ class Tests(unittest.TestCase):
         self.assertNotIn(b"%20", p.stderr + p.stdout)
         return p.stdout
 
+    def pth(self, content):
+        (self.info / "RECORD").write_bytes(b'"a,b.pth",,\n../other.pth,,\n')
+        path = self.site / "a,b.pth"
+        path.write_bytes(content.encode("utf-8"))
+        return path
+
+    def test_static_match(self):
+        src = self.root / "src"
+        src.mkdir()
+        self.pth("\ufeff# comment\r\n\n" + str(src) + "\n")
+        self.run_cli(0, "--static-pth")
+
+    def test_dynamic(self):
+        self.pth("import\tsys; sys.exit(42)\n")
+        self.run_cli(0)
+        self.assertIn(b"dynamic-pth", self.run_cli(1, "--static-pth"))
+
+    def test_no_csv_record(self):
+        self.assertIn(b"no-record", self.run_cli(1, "--static-pth"))
+
+    def test_nested_record(self):
+        (self.info / "RECORD").write_bytes(b'../outside.pth,,\nsub/other.pth,,\n')
+        self.assertIn(b"no-pth", self.run_cli(1, "--static-pth"))
+
+    def test_missing_pth(self):
+        self.pth("").unlink()
+        self.assertIn(b"missing-pth", self.run_cli(1, "--static-pth"))
+
+    def test_empty_pth(self):
+        self.pth("# ignored\n\n")
+        self.assertIn(b"empty-pth", self.run_cli(1, "--static-pth"))
+
+    def test_missing_directory(self):
+        self.pth(str(self.root / "private"))
+        self.assertIn(b"missing-directory", self.run_cli(1, "--static-pth"))
+
+    def test_extra_path(self):
+        self.pth(str(self.root) + "\n" + str(self.base / "private"))
+        self.assertIn(b"outside-root", self.run_cli(1, "--static-pth"))
+
+    def test_malformed_record(self):
+        (self.info / "RECORD").write_bytes(b'"broken,,\n')
+        self.assertIn(b"invalid-metadata", self.run_cli(1, "--static-pth"))
+
+    def test_root_before_pth(self):
+        self.save(self.base.as_uri())
+        self.assertIn(b"wrong-root", self.run_cli(1, "--static-pth"))
+
+
     def test_encoded(self):
         self.status("match")
         self.assertIn(b"demo-app match", self.run_cli(0))
