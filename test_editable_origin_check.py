@@ -1,0 +1,114 @@
+import json
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+
+import editable_origin_check as check
+
+
+class Tests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.base = Path(tmp.name).absolute()
+        self.root = self.base / "绉佸瘑 #1 + %20"
+        self.root.mkdir()
+        self.site = self.base / "site"
+        self.info = self.site / "Demo_app-1.0.dist-info"
+        self.info.mkdir(parents=True)
+        self.record = self.info / "direct_url.json"
+        self.url = self.root.as_uri()
+        self.save(self.url)
+
+    def save(self, url, **extra):
+        obj = dict(url=url, dir_info={"editable": True})
+        obj.update(extra)
+        self.record.write_text(json.dumps(obj), encoding="utf8")
+
+    def status(self, expected):
+        rows = check.audit(self.site, [("demo.APP", self.root)])
+        self.assertEqual(rows, [{"name": "demo-app", "status": expected}])
+
+    def run_cli(self, code, *args):
+        p = subprocess.run([sys.executable, "-I", check.__file__, self.site,
+                            "--expect", "demo-app", self.root, *args], capture_output=True)
+        self.assertEqual(p.returncode, code, p.stderr)
+        self.assertNotIn(b"private", p.stderr + p.stdout)
+        self.assertNotIn(b"%20", p.stderr + p.stdout)
+        return p.stdout
+
+    def test_encoded(self):
+        self.status("match")
+        self.assertIn(b"demo-app match", self.run_cli(0))
+
+    def test_local_host(self):
+        self.save(self.url.replace("file://", "file://localhost") + "/")
+        self.status("match")
+
+    def test_different_root(self):
+        self.save((self.base / "private").as_uri())
+        self.status("wrong-root")
+        self.run_cli(1)
+
+    def test_many(self):
+        rows = json.loads(self.run_cli(1, "--json", "--expect", "other", self.base))
+        self.assertEqual([row["status"] for row in rows], ["match", "missing"])
+
+    def test_no_record(self):
+        self.record.unlink()
+        self.status("no-origin")
+
+    def test_normal_install(self):
+        for info in ({}, {"editable": False}):
+            self.save(self.url, dir_info=info)
+            self.status("not-editable")
+
+    def test_archive(self):
+        self.record.write_bytes(b'{"url":"https://example.invalid","archive_info":{}}')
+        self.status("not-editable")
+
+    def test_duplicates(self):
+        (self.site / "demo_app-2.dist-info").mkdir()
+        self.status("ambiguous")
+
+    def test_malformed(self):
+        for raw in (b"[", b"\xff", b"null", b"{}",
+                    b'{"url":"private","url":"private"}', b" " * 66000):
+            self.record.write_bytes(raw)
+            self.status("invalid-metadata")
+
+    def test_bad_type(self):
+        for info in (1, None, {"editable": 1}, {"editable": "true"}):
+            self.save(self.url, dir_info=info)
+            self.status("invalid-metadata")
+
+    def test_invalid_url(self):
+        for url in ("file://remote/private", "file:relative", "https://private",
+                    self.url + "%2f", self.url + "%", self.url + "/..",
+                    self.url + "#private", self.url + "?param", self.url + "%00"):
+            self.save(url)
+            self.status("invalid-metadata")
+        self.run_cli(1)
+
+    def test_subdirectory(self):
+        self.save(self.url, subdirectory="src")
+        self.status("unsupported-subdirectory")
+
+    def test_conflicting(self):
+        self.save(self.url, vcs_info={})
+        self.status("invalid-metadata")
+
+    def test_invalid_requests(self):
+        self.run_cli(2, "--expect", "demo__app", self.base)
+        self.run_cli(2, "--expect", "other", self.base / "private")
+        self.run_cli(2, "--expect", "private/name", self.base)
+
+    def test_skip_startup(self):
+        (self.site / "private.pth").write_text("import sys; sys.exit(99)\n")
+        self.run_cli(0)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,0 +1,134 @@
+"""Check installed editable project roots without running the target environment."""
+import argparse
+import json
+import os
+from pathlib import Path
+import re
+import stat
+import sys
+from urllib.parse import unquote_to_bytes, urlsplit
+
+
+def canonical(name):
+    if not re.fullmatch(r"[a-z0-9](?:[a-z0-9._-]*[a-z0-9])?", name, re.ASCII | re.I):
+        raise ValueError
+    return re.sub(r"[-_.]+", "-", name).lower()
+
+
+def unique(pairs):
+    result = dict(pairs)
+    if len(result) != len(pairs):
+        raise ValueError
+    return result
+
+
+def local_path(url):
+    if not isinstance(url, str) or not url.lower().startswith("file://"):
+        raise ValueError
+    if re.search(r"[\x00-\x20?#\\]|%(?![a-fA-F0-9]{2})|%2[fF]", url):
+        raise ValueError
+    parts = urlsplit(url)
+    if parts.netloc.lower() not in ("", "localhost"):
+        raise ValueError
+    path = unquote_to_bytes(parts.path)
+    if not path.startswith(b"/") or b"//" in path or b"\0" in path:
+        raise ValueError
+    if any(part in (b".", b"..") for part in path.split(b"/")):
+        raise ValueError
+    if os.name == "nt":
+        if not re.match(rb"^/[A-Za-z]:/", path) or b"\\" in path:
+            raise ValueError
+        path = path[:2].lower() + path[2:]
+    return path.rstrip(b"/") or b"/"
+
+
+def inspect(info, expected):
+    if not stat.S_ISDIR(info.lstat().st_mode):
+        return "invalid-metadata"
+    record = info / "direct_url.json"
+    try:
+        mode = record.lstat().st_mode
+    except FileNotFoundError:
+        return "no-origin"
+    if not stat.S_ISREG(mode):
+        return "invalid-metadata"
+    with record.open("rb") as stream:
+        data = stream.read(65537)
+    if len(data) > 65536:
+        return "invalid-metadata"
+    obj = json.loads(data.decode("utf-8"), object_pairs_hook=unique)
+    if not isinstance(obj, dict) or not isinstance(obj.get("url"), str):
+        raise ValueError
+    if "dir_info" not in obj:
+        return "not-editable"
+    directory = obj["dir_info"]
+    if not isinstance(directory, dict) or "vcs_info" in obj or "archive_info" in obj:
+        raise ValueError
+    editable = directory.get("editable", False)
+    if not isinstance(editable, bool):
+        raise ValueError
+    if not editable:
+        return "not-editable"
+    if obj.get("subdirectory"):
+        return "unsupported-subdirectory"
+    return "match" if local_path(obj["url"]) == expected else "wrong-root"
+
+
+def audit(site, requests):
+    wanted = {}
+    for name, root in requests:
+        key = canonical(name)
+        path = Path(os.path.abspath(root))
+        if not root or not path.is_dir() or key in wanted:
+            raise ValueError
+        wanted[key] = local_path(path.as_uri())
+    found = {key: [] for key in wanted}
+    for entry in Path(site).iterdir():
+        if not entry.name.lower().endswith(".dist-info"):
+            continue
+        name, sep, version = entry.name[:-10].rpartition("-")
+        if sep and version:
+            try:
+                key = canonical(name)
+            except ValueError:
+                continue
+            if key in found:
+                found[key].append(entry)
+    rows = []
+    for name, entries in found.items():
+        if not entries:
+            status = "missing"
+        elif len(entries) > 1:
+            status = "ambiguous"
+        else:
+            try:
+                status = inspect(entries[0], wanted[name])
+            except (ValueError, RecursionError):
+                status = "invalid-metadata"
+        rows.append({"name": name, "status": status})
+    return rows
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("site", help="one site-packages directory")
+    parser.add_argument("--expect", nargs=2, action="append", required=True,
+                        metavar=("DISTRIBUTION", "ROOT"))
+    parser.add_argument("--json", action="store_true")
+    args = parser.parse_args()
+    try:
+        rows = audit(args.site, args.expect)
+    except (OSError, ValueError, OverflowError):
+        print("Check site access, unique distribution names and existing local roots.",
+              file=sys.stderr)
+        return 2
+    if args.json:
+        print(json.dumps(rows))
+    else:
+        for row in rows:
+            print(row["name"], row["status"])
+    return int(any(row["status"] != "match" for row in rows))
+
+
+if __name__ == "__main__":
+    sys.exit(main())
