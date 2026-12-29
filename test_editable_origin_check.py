@@ -45,6 +45,37 @@ class Tests(unittest.TestCase):
         path.write_bytes(content.encode("utf-8"))
         return path
 
+    def test_source_nested(self):
+        nested = self.root / "src" / "acme"
+        nested.mkdir(parents=True)
+        self.pth(str(nested))
+        self.assertIn(b"match", self.run_cli(0, "--static-pth"))
+        self.assertIn(b"wrong-sources", self.run_cli(1, "--source", "Demo.app", "src"))
+        self.assertIn(b"match", self.run_cli(0, "--source", "Demo.app", "src/acme"))
+
+    def test_source_order(self):
+        src = self.root / "src"
+        src.mkdir()
+        self.pth(f"{src}\n{self.root}\n{src}\n")
+        a = ("--source", "demo-app", "src")
+        b = ("--source", "demo_app", ".")
+        self.assertIn(b"match", self.run_cli(0, *a, *b))
+        self.assertIn(b"wrong-order", self.run_cli(1, *b, *a))
+        self.assertIn(b"wrong-sources", self.run_cli(1, *a))
+
+    def test_source_invalid(self):
+        for path in ("", "..", str(self.root), "missing", "a:b"):
+            self.run_cli(2, "--source", "demo-app", path)
+        self.run_cli(2, "--source", "other", ".")
+        self.run_cli(2, "--source", "demo-app", ".", "--source", "demo.app", ".")
+
+    def test_source_dynamic(self):
+        self.pth(f"{self.root}\nimport private")
+        self.assertIn(b"dynamic-pth", self.run_cli(1, "--source", "demo-app", "."))
+
+    def test_source_missing_record(self):
+        self.assertIn(b"no-record", self.run_cli(1, "--source", "demo-app", "."))
+
     def test_static_match(self):
         src = self.root / "src"
         src.mkdir()

@@ -92,6 +92,33 @@ environment and source search paths before changing packaging.
 Dynamic hooks are valid for runtime use. This option checks a specific
 path policy and cannot guarantee successful static analysis.
 
+## Check the exact source layout
+
+A checkout can match while an editable install exposes `widgets`
+instead of `acme.widgets`. See [uv #10628](https://github.com/astral-sh/uv/issues/10628)
+for a namespace example. With code at `src/acme/widgets/__init__.py`,
+check that the recorded search directory is `src`, one level above
+`acme`.
+
+```sh
+python -I editable_origin_check.py .venv/lib/python3.12/site-packages --expect demo . --source demo src
+```
+
+Each `--source` names an expected distribution and an existing directory
+relative to its project root. Use `.` for the root itself. Repeat in
+the intended order for multiple directories. Absolute paths, parent
+traversals, colons, duplicates and unknown distributions cause exit 2.
+This enables static checks for the named distributions. Add
+`--static-pth` to check other expected distributions too.
+
+The checker visits recorded .pth filenames in sorted order and keeps
+the first occurrence of each directory in line order. Paths use the
+host's pathlib comparison rules. Extra or missing directories produce
+`wrong-sources`. A different sequence of the same directories produces
+`wrong-order`. Both cause exit 1. This checks the distribution's own
+declarations. Other installations and earlier search paths can still
+change import resolution.
+
 ## Scope
 
 * Reads modern dist-info directory names and

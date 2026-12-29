@@ -86,7 +86,7 @@ def read_local(file, limit):
     return data.decode("utf-8-sig")
 
 
-def static_paths(info, root):
+def static_paths(info, root, sources=None):
     try:
         record = read_local(info / "RECORD", 8 * 1024 * 1024)
     except FileNotFoundError:
@@ -103,7 +103,7 @@ def static_paths(info, root):
                 names.add(name)
     if not names:
         return "no-pth"
-    has_path = False
+    folders = {}
     for name in sorted(names):
         try:
             text = read_local(info.parent / name, 65536)
@@ -124,12 +124,19 @@ def static_paths(info, root):
                 return "outside-root"
             if not folder.is_dir():
                 return "missing-directory"
-            has_path = True
-    return "match" if has_path else "empty-pth"
+            folders[folder] = None
+    if not folders:
+        return "empty-pth"
+    if sources:
+        if folders.keys() != sources.keys():
+            return "wrong-sources"
+        if list(folders) != list(sources):
+            return "wrong-order"
+    return "match"
 
 
 
-def audit(site, requests, static=False):
+def audit(site, requests, static=False, sources=()):
     wanted = {}
     for name, root in requests:
         key = canonical(name)
@@ -137,6 +144,17 @@ def audit(site, requests, static=False):
         if not root or not path.is_dir() or key in wanted:
             raise ValueError
         wanted[key] = (local_path(path.as_uri()), path)
+    layouts = {}
+    for name, value in sources:
+        key = canonical(name)
+        child = Path(value)
+        if not value or key not in wanted or child.anchor or ".." in child.parts or ":" in str(child):
+            raise ValueError
+        folder = wanted[key][1] / child
+        layout = layouts.setdefault(key, {})
+        if folder in layout or not folder.is_dir():
+            raise ValueError
+        layout[folder] = None
     found = {key: [] for key in wanted}
     for entry in Path(os.path.abspath(site)).iterdir():
         if not entry.name.lower().endswith(".dist-info"):
@@ -159,8 +177,8 @@ def audit(site, requests, static=False):
             try:
                 expected, root = wanted[name]
                 status = inspect(entries[0], expected)
-                if static and status == "match":
-                    status = static_paths(entries[0], root)
+                if (static or name in layouts) and status == "match":
+                    status = static_paths(entries[0], root, layouts.get(name))
             except (ValueError, RecursionError, csv.Error):
                 status = "invalid-metadata"
         rows.append({"name": name, "status": status})
@@ -174,12 +192,15 @@ def main():
                         metavar=("DISTRIBUTION", "ROOT"))
     parser.add_argument("--static-pth", action="store_true",
                         help="require recorded static .pth directories inside each root")
+    parser.add_argument("--source", nargs=2, action="append", default=[],
+                        metavar=("DISTRIBUTION", "SUBDIR"),
+                        help="expect exact static paths relative to an expected root, in order")
     parser.add_argument("--json", action="store_true")
     args = parser.parse_args()
     try:
-        rows = audit(args.site, args.expect, args.static_pth)
+        rows = audit(args.site, args.expect, args.static_pth, args.source)
     except (OSError, ValueError, OverflowError):
-        print("Check site access, unique distribution names and existing local roots.",
+        print("Check site access, distribution names, roots and unique relative source directories.",
               file=sys.stderr)
         return 2
     if args.json:
