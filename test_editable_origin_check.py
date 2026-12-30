@@ -34,6 +34,45 @@ class Tests(unittest.TestCase):
         rows = check.audit(self.site, [("demo.APP", self.root)])
         self.assertEqual(rows, [{"name": "demo-app", "status": expected}])
 
+    def roots(self, code=0, *args):
+        p = subprocess.run([sys.executable, "-I", "-S", check.__file__, self.site,
+                            "--check-roots", "--json", *args], capture_output=True)
+        self.assertEqual(p.returncode, code, p.stderr)
+        self.assertNotIn(b"private", p.stdout + p.stderr)
+        self.assertNotIn(b"%20", p.stdout)
+        return json.loads(p.stdout) if p.stdout else None
+
+    def test_root_inventory(self):
+        self.assertEqual(self.roots(), [dict(name="demo-app", status="present")])
+        self.root.rmdir()
+        self.assertEqual(self.roots(1)[0]["status"], "missing-root")
+        self.root.touch()
+        self.assertEqual(self.roots(1)[0]["status"], "not-directory")
+
+    def test_skip_ordinary_installations(self):
+        self.save(self.url, dir_info={})
+        self.assertEqual(self.roots(), [])
+        self.record.unlink()
+        self.assertEqual(self.roots(), [])
+
+    def test_bad_url_does_not_hide_next(self):
+        self.save("file://private/share")
+        other = self.site / "second-1.dist-info"
+        other.mkdir()
+        (other / self.record.name).write_text(json.dumps(
+            dict(url=self.url, dir_info=dict(editable=True))), encoding="utf-8")
+        self.assertEqual(self.roots(1), [dict(name="demo-app", status="invalid-metadata"),
+                                         dict(name="second", status="present")])
+
+    def test_drive_or_system_root(self):
+        self.save(Path(self.root.anchor).as_uri())
+        self.assertEqual(self.roots()[0]["status"], "present")
+
+    def test_inventory_modes(self):
+        for args in [("--expect", "demo", "."), ("--static-pth",),
+                     ("--source", "demo", "."), ("--pth-encoding", "ascii")]:
+            self.roots(2, *args)
+
     def run_cli(self, code, *args):
         p = subprocess.run([sys.executable, "-I", check.__file__, self.site,
                             "--expect", "demo-app", self.root, *args], capture_output=True)

@@ -58,6 +58,39 @@ In a dedicated environment reinstall the trusted project from its root
 with that environment's `python -m pip install -e .` and rerun the check.
 Reinstalling into a shared environment may break another worktree.
 
+## Find editable installs left behind after moving a checkout
+
+When a cache or worktree disappears, you may not know which installed
+packages used it. See [Amplifier issue 299](https://github.com/microsoft/amplifier/issues/299).
+From a separate trusted interpreter, scan a known site-packages directory.
+
+~~~sh
+python -I -S editable_origin_check.py .venv/lib/python3.12/site-packages --check-roots --json
+~~~
+
+This standalone mode checks the local directory recorded by each modern
+editable install. It skips ordinary installs and entries without a direct
+URL. No package names or expected paths are required. Example after moving
+the source directory of an editable package:
+
+~~~json
+[{"name":"demo-moved","status":"missing-root"}]
+~~~
+
+Exit 0 means each detected editable root is present, including when
+there are no detected editables. Exit 1 covers missing-root, not-directory,
+inaccessible and invalid or unsupported metadata. Malformed distribution
+names can appear as null. Exit 2 covers usage and directory listing errors.
+In a Windows test, pip check passed after the move even though importing
+the module failed. Restoring the directory fixed both the import and
+the root check.
+
+Use trusted local installations only. This mode asks the filesystem
+about paths from metadata, which may follow links or mounted volumes.
+It omits recorded URLs from results. A present directory could be empty
+or belong to another checkout. Use --expect separately to verify the path,
+or reinstall from the intended trusted source in an isolated environment.
+
 ## Check static paths for editors
 
 An editable install can work at runtime and still be invisible to a

@@ -73,7 +73,44 @@ def inspect(info, expected):
         return "not-editable"
     if obj.get("subdirectory"):
         return "unsupported-subdirectory"
-    return "match" if local_path(obj["url"]) == expected else "wrong-root"
+    raw = local_path(obj["url"])
+    if expected is not None:
+        return "match" if raw == expected else "wrong-root"
+    if os.name == "nt":
+        raw = raw[1:]
+        if b":" in raw[2:]:
+            raise ValueError
+        if len(raw) == 2:
+            raw += b"/"
+    try:
+        mode = Path(os.fsdecode(raw)).stat().st_mode
+    except (FileNotFoundError, NotADirectoryError):
+        return "missing-root"
+    return "present" if stat.S_ISDIR(mode) else "not-directory"
+
+
+def check_roots(site):
+    rows = []
+    for info in sorted(Path(site).iterdir()):
+        if not info.name.lower().endswith(".dist-info"):
+            continue
+        name, _, version = info.name[:-10].rpartition("-")
+        try:
+            key = canonical(name)
+            if not version:
+                raise ValueError
+        except ValueError:
+            rows.append(dict(name=None, status="invalid-metadata"))
+            continue
+        try:
+            status = inspect(info, None)
+        except (ValueError, RecursionError, OverflowError):
+            status = "invalid-metadata"
+        except OSError:
+            status = "inaccessible"
+        if status not in ("no-origin", "not-editable"):
+            rows.append(dict(name=key, status=status))
+    return rows
 
 
 def read_local(file, limit, encoding="utf-8-sig"):
@@ -198,7 +235,10 @@ def audit(site, requests, static=False, sources=(), pth_encoding=None):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("site", help="one site-packages directory")
-    parser.add_argument("--expect", nargs=2, action="append", required=True,
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--check-roots", action="store_true",
+                      help="find unavailable editable directories without a project list")
+    mode.add_argument("--expect", nargs=2, action="append",
                         metavar=("DISTRIBUTION", "ROOT"))
     parser.add_argument("--static-pth", action="store_true",
                         help="require recorded static .pth directories inside each root")
@@ -211,8 +251,13 @@ def main():
                         help="expect exact static paths relative to an expected root, in order")
     parser.add_argument("--json", action="store_true")
     args = parser.parse_args()
+    if args.check_roots and (args.static_pth or args.source or args.pth_encoding):
+        parser.error("static path checks require --expect")
     try:
-        rows = audit(args.site, args.expect, args.static_pth, args.source, args.pth_encoding)
+        if args.check_roots:
+            rows = check_roots(args.site)
+        else:
+            rows = audit(args.site, args.expect, args.static_pth, args.source, args.pth_encoding)
     except (OSError, ValueError, OverflowError):
         print("Check site access, distribution names, roots and unique relative source directories.",
               file=sys.stderr)
@@ -222,7 +267,8 @@ def main():
     else:
         for row in rows:
             print(row["name"], row["status"])
-    return int(any(row["status"] != "match" for row in rows))
+    success = "present" if args.check_roots else "match"
+    return int(any(row["status"] != success for row in rows))
 
 
 if __name__ == "__main__":
