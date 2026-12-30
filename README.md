@@ -125,6 +125,40 @@ It omits recorded URLs from results. A present directory could be empty
 or belong to another checkout. Use --expect separately to verify the path,
 or reinstall from the intended trusted source in an isolated environment.
 
+## Check for missing packages after pulling new code
+
+Some setuptools editable installations register an import finder instead
+of adding a source directory to the search path. Its generated mapping can
+become stale when a pull adds a top-level package. See
+[Hermes issue 134413](https://github.com/NousResearch/hermes-agent/issues/134413).
+In a local setuptools 84.2.1 test, both the root check and pip check passed
+while the new package failed to import. Reinstalling refreshed the mapping.
+
+For a project named demo-app with a new directory named reports containing
+an __init__.py file, run the following from the project root.
+
+~~~sh
+python -I -S editable_origin_check.py .venv/lib/python3.12/site-packages \
+  --expect demo-app . --finder-package demo-app reports reports
+~~~
+
+Supply the distribution, top-level import name and directory relative to
+the expected checkout. Repeat for additional packages. Use existing regular
+packages with `__init__.py`. An invalid expectation exits 2. Do not combine
+with `--static-pth`, `--pth-encoding` or a `--source` for that distribution.
+
+* `unmapped-package` means the generated MAPPING lacks a requested key.
+  `wrong-mapping` means its path differs. Check package discovery settings,
+  reinstall the trusted project in the target environment and retest.
+* The check requires a single RECORD-listed setuptools finder and its
+  standard import hook. Unexpected layouts give `unsupported-finder`.
+  Missing files give `missing-finder`, absent RECORD gives `no-record`.
+  Malformed mappings give `invalid-metadata`.
+* The checker parses a literal string dictionary in the finder source
+  (UTF-8, up to 256 KiB) without importing it. Only requested keys are
+  compared. This does not simulate Python startup, detect later changes
+  to the mapping or validate namespace packages, modules or custom hooks.
+
 ## Check static paths for editors
 
 An editable install can work at runtime and still be invisible to a

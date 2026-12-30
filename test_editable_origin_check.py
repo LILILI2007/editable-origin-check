@@ -47,6 +47,49 @@ class Tests(unittest.TestCase):
         rows = check.audit(self.site, [("demo-app", self.root)], static_version=True)
         self.assertEqual(rows, [dict(name="demo-app", status=status)])
 
+    def finder(self, expected, *names):
+        rows = check.audit(self.site, [("demo-app", self.root)],
+                           finder_packages=[("demo.app", name, name) for name in names])
+        self.assertEqual(rows, [dict(name="demo-app", status=expected)])
+
+    def test_finder(self):
+        for name in ("a", "b"):
+            (self.root / name).mkdir()
+            (self.root / name / "__init__.py").touch()
+        self.finder("no-record", "a")
+        module = "__editable___demo_app_1_0_finder"
+        hook = self.site / "__editable__.demo_app-1.0.pth"
+        script = self.site / (module + ".py")
+        record = self.info / "RECORD"
+        record.write_text(f"{hook.name},,\n{script.name},,\n")
+        self.finder("missing-finder", "a")
+        hook.write_text(f"import {module}; {module}.install()\n")
+        script.write_text("raise RuntimeError\nMAPPING: dict = " + repr({"a": str(self.root / "a")}),
+                          encoding="utf8")
+        self.finder("match", "a")
+        self.finder("unmapped-package", "a", "b")
+        script.write_text("MAPPING = {'a': 'elsewhere'}")
+        self.finder("wrong-mapping", "a")
+        hook.write_text("import something_else")
+        self.finder("unsupported-finder", "a")
+        record.write_text(f"{hook.name},,\n../{script.name},,\n")
+        self.finder("unsupported-finder", "a")
+
+    def test_finder_literals_only(self):
+        for value in ("dict()", "{'a': call()}", "{**d}", "{1: 'a'}", "{'a':'x','a':'y'}",
+                      "{}\nMAPPING = {}", "["):
+            with self.assertRaises(ValueError):
+                check.finder_mapping("MAPPING = " + value)
+
+    def test_finder_inputs(self):
+        (self.root / "__init__.py").touch()
+        for package, folder in [("a.b", "."), ("a", ".."), ("a", "missing")]:
+            with self.assertRaises(ValueError):
+                check.audit(self.site, [("demo-app", self.root)],
+                            finder_packages=[("demo-app", package, folder)])
+        with self.assertRaises(ValueError):
+            self.finder("match", "..")
+
     def test_static_version(self):
         self.compare("match")
         self.compare("version-mismatch", 'version="1.0+local"')

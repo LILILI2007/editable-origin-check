@@ -224,7 +224,66 @@ def check_version(info, root, name, tools):
     return "match" if version(headers["Version"]) == expected else "version-mismatch"
 
 
-def audit(site, requests, static=False, sources=(), pth_encoding=None, static_version=False):
+def finder_mapping(text):
+    import ast
+    try:
+        tree = ast.parse(text)
+    except SyntaxError as error:
+        raise ValueError from error
+    values = []
+    for node in tree.body:
+        if isinstance(node, ast.AnnAssign):
+            targets = [node.target]
+        elif isinstance(node, ast.Assign):
+            targets = node.targets
+        else:
+            continue
+        if any(isinstance(t, ast.Name) and t.id == "MAPPING" for t in targets):
+            values.append(node.value)
+    if len(values) != 1 or not isinstance(values[0], ast.Dict):
+        raise ValueError
+    data = values[0]
+    if not all(isinstance(v, ast.Constant) and isinstance(v.value, str)
+               for v in data.keys + data.values):
+        raise ValueError
+    return unique([(k.value, v.value) for k, v in zip(data.keys, data.values)])
+
+
+def check_finder(info, packages):
+    try:
+        record = read_local(info / "RECORD", 8 * 1024 * 1024)
+    except FileNotFoundError:
+        return "no-record"
+    hooks, modules = [], []
+    for row in csv.reader(io.StringIO(record, newline=""), strict=True):
+        if len(row) != 3:
+            raise ValueError
+        if re.fullmatch(r"__editable__[.\w+-]+\.pth", row[0]):
+            hooks.append(row[0])
+        if re.fullmatch(r"__editable__\w+_finder\.py", row[0]):
+            modules.append(row[0])
+    if len(hooks) != 1 or len(modules) != 1:
+        return "unsupported-finder"
+    module = modules[0][:-3]
+    try:
+        hook = info.parent / hooks[0]
+        if hidden_pth(hook.lstat()):
+            return "hidden-pth"
+        if read_local(hook, 65536).rstrip() != f"import {module}; {module}.install()":
+            return "unsupported-finder"
+        mapping = finder_mapping(read_local(info.parent / modules[0], 256 * 1024))
+    except FileNotFoundError:
+        return "missing-finder"
+    for package, folder in packages.items():
+        if package not in mapping:
+            return "unmapped-package"
+        if Path(mapping[package]) != folder:
+            return "wrong-mapping"
+    return "match"
+
+
+def audit(site, requests, static=False, sources=(), pth_encoding=None, static_version=False,
+          finder_packages=()):
     tools = version_tools() if static_version else None
     wanted = {}
     for name, root in requests:
@@ -244,6 +303,19 @@ def audit(site, requests, static=False, sources=(), pth_encoding=None, static_ve
         if folder in layout or not folder.is_dir():
             raise ValueError
         layout[folder] = None
+    finders = {}
+    for name, package, value in finder_packages:
+        key = canonical(name)
+        child = Path(value)
+        if (key not in wanted or static or pth_encoding or key in layouts or
+                not package.isidentifier() or not value or child.anchor or
+                ".." in child.parts or ":" in str(child)):
+            raise ValueError
+        folder = wanted[key][1] / child
+        packages = finders.setdefault(key, {})
+        if package in packages or not (folder / "__init__.py").is_file():
+            raise ValueError
+        packages[package] = folder
     found = {key: [] for key in wanted}
     for entry in Path(os.path.abspath(site)).iterdir():
         if not entry.name.lower().endswith(".dist-info"):
@@ -269,6 +341,8 @@ def audit(site, requests, static=False, sources=(), pth_encoding=None, static_ve
                 if (static or pth_encoding or name in layouts) and status == "match":
                     status = static_paths(entries[0], root, layouts.get(name),
                                           pth_encoding or "utf-8-sig")
+                if name in finders and status == "match":
+                    status = check_finder(entries[0], finders[name])
                 if tools and status == "match":
                     status = check_version(entries[0], root, name, tools)
             except (ValueError, RecursionError, csv.Error, OverflowError):
@@ -294,10 +368,15 @@ def main():
     parser.add_argument("--source", nargs=2, action="append", default=[],
                         metavar=("DISTRIBUTION", "SUBDIR"),
                         help="expect exact static paths relative to an expected root, in order")
+    parser.add_argument("--finder-package", nargs=3, action="append", default=[],
+                        metavar=("DISTRIBUTION", "PACKAGE", "SUBDIR"),
+                        help="check a setuptools editable finder mapping for a top-level package")
     parser.add_argument("--static-version", action="store_true",
                         help="compare static project.version with installed METADATA (requires packaging)")
     parser.add_argument("--json", action="store_true")
     args = parser.parse_args()
+    if args.finder_package and (args.check_roots or args.static_pth or args.pth_encoding):
+        parser.error("--finder-package requires --expect without static path checks")
     if args.check_roots and args.static_version:
         parser.error("--static-version requires --expect")
     if args.check_roots and (args.static_pth or args.source or args.pth_encoding):
@@ -307,7 +386,7 @@ def main():
             rows = check_roots(args.site)
         else:
             rows = audit(args.site, args.expect, args.static_pth, args.source, args.pth_encoding,
-                         args.static_version)
+                         args.static_version, args.finder_package)
     except ImportError:
         parser.error("Install packaging and, on Python <3.11, tomli in the checker environment.")
     except (OSError, ValueError, OverflowError):
