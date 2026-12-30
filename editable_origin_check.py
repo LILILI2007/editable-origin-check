@@ -182,7 +182,50 @@ def static_paths(info, root, sources=None, encoding="utf-8-sig"):
 
 
 
-def audit(site, requests, static=False, sources=(), pth_encoding=None):
+def version_tools():
+    from packaging.version import Version
+    if sys.version_info >= (3, 11):
+        import tomllib
+    else:
+        import tomli as tomllib
+    return tomllib.loads, Version
+
+
+def check_version(info, root, name, tools):
+    from email.parser import HeaderParser
+    loads, version = tools
+    try:
+        project = loads(read_local(root / "pyproject.toml", 1024 * 1024, "utf-8")).get("project")
+    except FileNotFoundError:
+        return "no-pyproject"
+    if not isinstance(project, dict) or not isinstance(project.get("name"), str):
+        raise ValueError
+    if canonical(project["name"]) != name:
+        return "wrong-project"
+    dynamic = project.get("dynamic", [])
+    if not isinstance(dynamic, list) or not all(isinstance(item, str) for item in dynamic):
+        raise ValueError
+    if "version" in dynamic:
+        if "version" in project:
+            raise ValueError
+        return "dynamic-version"
+    if not isinstance(project.get("version"), str):
+        raise ValueError
+    expected = version(project["version"])
+    try:
+        text = read_local(info / "METADATA", 8 * 1024 * 1024, "utf-8")
+    except FileNotFoundError:
+        return "missing-metadata"
+    headers = HeaderParser().parsestr(text)
+    if headers.defects or len(headers.get_all("Name", [])) != 1 or len(headers.get_all("Version", [])) != 1:
+        raise ValueError
+    if canonical(headers["Name"]) != name:
+        raise ValueError
+    return "match" if version(headers["Version"]) == expected else "version-mismatch"
+
+
+def audit(site, requests, static=False, sources=(), pth_encoding=None, static_version=False):
+    tools = version_tools() if static_version else None
     wanted = {}
     for name, root in requests:
         key = canonical(name)
@@ -226,7 +269,9 @@ def audit(site, requests, static=False, sources=(), pth_encoding=None):
                 if (static or pth_encoding or name in layouts) and status == "match":
                     status = static_paths(entries[0], root, layouts.get(name),
                                           pth_encoding or "utf-8-sig")
-            except (ValueError, RecursionError, csv.Error):
+                if tools and status == "match":
+                    status = check_version(entries[0], root, name, tools)
+            except (ValueError, RecursionError, csv.Error, OverflowError):
                 status = "invalid-metadata"
         rows.append({"name": name, "status": status})
     return rows
@@ -249,15 +294,22 @@ def main():
     parser.add_argument("--source", nargs=2, action="append", default=[],
                         metavar=("DISTRIBUTION", "SUBDIR"),
                         help="expect exact static paths relative to an expected root, in order")
+    parser.add_argument("--static-version", action="store_true",
+                        help="compare static project.version with installed METADATA (requires packaging)")
     parser.add_argument("--json", action="store_true")
     args = parser.parse_args()
+    if args.check_roots and args.static_version:
+        parser.error("--static-version requires --expect")
     if args.check_roots and (args.static_pth or args.source or args.pth_encoding):
         parser.error("static path checks require --expect")
     try:
         if args.check_roots:
             rows = check_roots(args.site)
         else:
-            rows = audit(args.site, args.expect, args.static_pth, args.source, args.pth_encoding)
+            rows = audit(args.site, args.expect, args.static_pth, args.source, args.pth_encoding,
+                         args.static_version)
+    except ImportError:
+        parser.error("Install packaging and, on Python <3.11, tomli in the checker environment.")
     except (OSError, ValueError, OverflowError):
         print("Check site access, distribution names, roots and unique relative source directories.",
               file=sys.stderr)

@@ -34,6 +34,50 @@ class Tests(unittest.TestCase):
         rows = check.audit(self.site, [("demo.APP", self.root)])
         self.assertEqual(rows, [{"name": "demo-app", "status": expected}])
 
+    def compare(self, status, declaration='version="1.0.0"', metadata="Name: Demo_App\nVersion: 1.0\n"):
+        try:
+            check.version_tools()
+        except ImportError:
+            self.skipTest("install version extras")
+        if declaration is not None:
+            (self.root / "pyproject.toml").write_text(
+                '[project]\nname="demo.app"\n' + declaration, encoding="utf8")
+        if metadata is not None:
+            (self.info / "METADATA").write_text(metadata, encoding="utf8")
+        rows = check.audit(self.site, [("demo-app", self.root)], static_version=True)
+        self.assertEqual(rows, [dict(name="demo-app", status=status)])
+
+    def test_static_version(self):
+        self.compare("match")
+        self.compare("version-mismatch", 'version="1.0+local"')
+        self.status("match")
+        self.compare("dynamic-version", 'dynamic=["version"]')
+        self.compare("invalid-metadata", 'version="1"\ndynamic=["version"]')
+        self.compare("invalid-metadata", "version=1")
+        self.compare("invalid-metadata", 'version="??"')
+        self.compare("invalid-metadata", "[")
+
+    def test_missing_version_files(self):
+        self.compare("no-pyproject", None, None)
+        self.compare("missing-metadata", metadata=None)
+        self.compare("invalid-metadata", metadata="Name: other\nVersion: 1")
+        self.compare("invalid-metadata", metadata="Name: demo-app\nVersion: 1\nVersion: 2")
+        self.compare("invalid-metadata", metadata="Name: demo-app\n\nVersion: 1")
+        self.compare("invalid-metadata", metadata="Name: demo-app\nVersion: ???")
+
+    def test_version_source_identity(self):
+        (self.root / "pyproject.toml").write_text('[project]\nname="other"\nversion="1"')
+        self.compare("wrong-project", None)
+        self.save(self.base.as_uri())
+        self.compare("wrong-root", "[")
+
+    def test_version_cli_errors(self):
+        for args in (["--check-roots"], ["--expect", "demo-app", self.root]):
+            p = subprocess.run([sys.executable, "-I", "-S", check.__file__, self.site,
+                                "--static-version", *args], capture_output=True)
+            self.assertEqual(p.returncode, 2, p.stderr)
+            self.assertNotIn(b"Traceback", p.stderr)
+
     def roots(self, code=0, *args):
         p = subprocess.run([sys.executable, "-I", "-S", check.__file__, self.site,
                             "--check-roots", "--json", *args], capture_output=True)

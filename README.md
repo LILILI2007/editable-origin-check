@@ -16,7 +16,8 @@ and returns a failure code for automation.
 
 Download and extract the source ZIP from Releases. Copy
 `editable_origin_check.py` anywhere. Use a trusted Python 3.9+ interpreter
-outside the target environment. No activation or dependencies required.
+outside the target environment. Only the optional version check needs
+third-party packages.
 
 Run from the checkout you intend to test. Supply one existing site-packages
 directory, a distribution name as in project metadata and the existing
@@ -45,7 +46,7 @@ Example output when the second package is installed from another checkout
 
 | Exit | Meaning |
 | --- | --- |
-| 0 | Every requested root matches |
+| 0 | Every requested check passed |
 | 1 | One or more checks failed |
 | 2 | Invalid arguments, missing expected directory or filesystem error |
 
@@ -57,6 +58,39 @@ the editable location locally. Prefer a separate environment per worktree.
 In a dedicated environment reinstall the trusted project from its root
 with that environment's `python -m pip install -e .` and rerun the check.
 Reinstalling into a shared environment may break another worktree.
+
+## Detect a stale editable version
+
+After a version bump, imports can reflect the latest code while
+`importlib.metadata.version()` still reports the old release.
+[pip documents the need to reinstall after metadata changes](https://pip.pypa.io/en/latest/topics/local-project-installs/).
+In a local test, changing 1.0 to 2.0 left both `pip check` and the root
+check passing. The following check caught the difference.
+
+Create a separate checker environment. Use its interpreter without
+`-S` so it can load its own dependencies.
+
+~~~powershell
+py -3.11 -m venv .checker
+.\.checker\Scripts\python.exe -m pip install "packaging>=24.2" "tomli>=2.2.1; python_version < '3.11'"
+.\.checker\Scripts\python.exe -I editable_origin_check.py .venv\Lib\site-packages --expect demo-origin . --static-version --json
+~~~
+
+For each matching `--expect` root, after any requested path checks,
+compare the static `[project]` version in pyproject.toml with the
+installed METADATA Version using PEP 440 equality. For example, 1.0
+and 1.0.0 match. A `version-mismatch` means you should verify the
+checkout and reinstall in the target environment. No build backend runs.
+
+* `dynamic-version` means this check cannot establish a match. Use a
+  backend-specific check instead. `wrong-project` means the source name
+  differs from the requested distribution.
+* `no-pyproject` and `missing-metadata` identify absent files. Use regular
+  UTF-8 files up to 1 MiB and 8 MiB respectively. Invalid fields and
+  unsupported files can yield `invalid-metadata`.
+* These findings exit 1. Missing checker dependencies and combining the
+  flag with `--check-roots` exit 2. Other metadata such as scripts and
+  dependencies is outside the comparison.
 
 ## Find editable installs left behind after moving a checkout
 
@@ -199,11 +233,11 @@ change import resolution.
   on the same OS. Exact spelling matters except for drive letter case
   and trailing slash. Use ordinary local paths without symlink aliases,
   UNC shares or parent traversals. Use trusted, stable directories.
-* A matching record does not prove import resolution. Stale metadata,
+* A matching record does not prove import resolution. Other stale metadata,
   legacy egg-link installs, other site directories, .pth behavior,
   PYTHONPATH and local shadowing are outside the check. Confirm the
   actual import separately in a trusted environment when needed.
 * Tested on Windows. Run `python -m unittest -v` from the extracted
-  directory for the standard-library tests.
+  directory. Version comparison tests skip if the optional packages are missing.
 
 MIT license.
