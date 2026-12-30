@@ -48,6 +48,37 @@ class Tests(unittest.TestCase):
         path.write_bytes(content.encode("utf-8"))
         return path
 
+    def use_relative_root(self):
+        self.root = self.site / "项目"
+        self.root.mkdir()
+        self.save(self.root.as_uri())
+
+    def test_code_page(self):
+        self.use_relative_root()
+        path = self.pth("")
+        path.write_bytes((self.root.name + "\n").encode("gbk"))
+        self.assertIn(b"match", self.run_cli(0, "--pth-encoding", "CP936"))
+        self.assertIn(b"match", self.run_cli(0, "--pth-encoding", "gbk",
+                                             "--source", "demo-app", "."))
+        self.run_cli(1, "--static-pth")
+        self.run_cli(1, "--pth-encoding", "ascii")
+        self.run_cli(2, "--pth-encoding", "not-a-codec")
+
+    def test_encoding_preserves_record_and_hook_policy(self):
+        self.use_relative_root()
+        self.pth("")
+        (self.info / "RECORD").write_bytes("路径.pth,,\n".encode())
+        path = self.site / "路径.pth"
+        path.write_bytes(self.root.name.encode("gbk"))
+        self.run_cli(0, "--pth-encoding", "gbk")
+        path.write_bytes(b"import sys; sys.exit(42)\n")
+        self.assertIn(b"dynamic-pth", self.run_cli(1, "--pth-encoding", "gbk"))
+
+    def test_bom_policy(self):
+        self.pth("\ufeff" + str(self.root))
+        self.run_cli(0, "--pth-encoding", "utf-8-sig")
+        self.run_cli(1, "--pth-encoding", "utf-8")
+
     def test_hidden_flags(self):
         self.assertTrue(check.hidden_pth(SimpleNamespace(st_flags=stat.UF_HIDDEN)))
         self.assertTrue(check.hidden_pth(SimpleNamespace(st_file_attributes=2)))

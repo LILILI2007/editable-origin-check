@@ -92,8 +92,33 @@ recreating the environment outside a synced directory. The static
 check flags any such file regardless of interpreter version or redundant
 paths. It never changes attributes. Dot-prefixed names are ignored.
 
-Use UTF-8 RECORD files up to 8 MiB and UTF-8 .pth files up to 64 KiB.
+Use UTF-8 RECORD files up to 8 MiB and .pth files up to 64 KiB.
 Malformed input can give `invalid-metadata`.
+
+### Check a target interpreter's path encoding
+
+If an editable project has a non-ASCII path, the installer and Python
+may interpret the same bytes differently. See
+[setuptools #3937](https://github.com/pypa/setuptools/issues/3937).
+For example, to check a Windows environment that reads paths as GBK,
+run this from the project root with a separate trusted interpreter.
+
+```powershell
+py -3.14 -I .\editable_origin_check.py .\.venv\Lib\site-packages --expect demo . --pth-encoding cp936
+```
+
+`--pth-encoding` enables static checking for **all** requested projects.
+It changes only the .pth decoder. RECORD stays UTF-8. The default
+`utf-8-sig` strips an optional UTF-8 BOM. Plain `utf-8` keeps it as
+part of the first line. See `--help` for the supported code pages.
+An undecodable file gives `invalid-metadata`. A mismatched decoder can
+also produce a valid but incorrect path.
+
+This tests one explicit interpretation without guessing the target
+locale or simulating fallback decoders. In a Windows CP936 test,
+Python 3.11.9 loaded a GBK path but missed the same path in UTF-8.
+Python 3.14.6 loaded both. Check the target environment before
+changing an installation.
 
 In a Windows flat-layout fixture with setuptools 84.2.1, the default
 editable hook allowed Python imports but Pyright 1.1.414 reported a

@@ -76,14 +76,14 @@ def inspect(info, expected):
     return "match" if local_path(obj["url"]) == expected else "wrong-root"
 
 
-def read_local(file, limit):
+def read_local(file, limit, encoding="utf-8-sig"):
     if not stat.S_ISREG(file.lstat().st_mode):
         raise ValueError
     with file.open("rb") as stream:
         data = stream.read(limit + 1)
     if len(data) > limit:
         raise ValueError
-    return data.decode("utf-8-sig")
+    return data.decode(encoding)
 
 
 def hidden_pth(metadata):
@@ -91,7 +91,7 @@ def hidden_pth(metadata):
                 getattr(metadata, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_HIDDEN)
 
 
-def static_paths(info, root, sources=None):
+def static_paths(info, root, sources=None, encoding="utf-8-sig"):
     try:
         record = read_local(info / "RECORD", 8 * 1024 * 1024)
     except FileNotFoundError:
@@ -115,7 +115,7 @@ def static_paths(info, root, sources=None):
             metadata = path.lstat()
             if stat.S_ISREG(metadata.st_mode) and hidden_pth(metadata):
                 return "hidden-pth"
-            text = read_local(path, 65536)
+            text = read_local(path, 65536, encoding)
         except FileNotFoundError:
             return "missing-pth"
         for line in io.StringIO(text, newline=None):
@@ -145,7 +145,7 @@ def static_paths(info, root, sources=None):
 
 
 
-def audit(site, requests, static=False, sources=()):
+def audit(site, requests, static=False, sources=(), pth_encoding=None):
     wanted = {}
     for name, root in requests:
         key = canonical(name)
@@ -186,8 +186,9 @@ def audit(site, requests, static=False, sources=()):
             try:
                 expected, root = wanted[name]
                 status = inspect(entries[0], expected)
-                if (static or name in layouts) and status == "match":
-                    status = static_paths(entries[0], root, layouts.get(name))
+                if (static or pth_encoding or name in layouts) and status == "match":
+                    status = static_paths(entries[0], root, layouts.get(name),
+                                          pth_encoding or "utf-8-sig")
             except (ValueError, RecursionError, csv.Error):
                 status = "invalid-metadata"
         rows.append({"name": name, "status": status})
@@ -201,13 +202,17 @@ def main():
                         metavar=("DISTRIBUTION", "ROOT"))
     parser.add_argument("--static-pth", action="store_true",
                         help="require recorded static .pth directories inside each root")
+    parser.add_argument("--pth-encoding", type=str.lower,
+                        choices=("utf-8-sig", "utf-8", "gbk", "cp936", "cp932", "cp949",
+                                 "big5", "cp1252", "cp1251", "ascii"),
+                        help="enable --static-pth and decode .pth files with this codec")
     parser.add_argument("--source", nargs=2, action="append", default=[],
                         metavar=("DISTRIBUTION", "SUBDIR"),
                         help="expect exact static paths relative to an expected root, in order")
     parser.add_argument("--json", action="store_true")
     args = parser.parse_args()
     try:
-        rows = audit(args.site, args.expect, args.static_pth, args.source)
+        rows = audit(args.site, args.expect, args.static_pth, args.source, args.pth_encoding)
     except (OSError, ValueError, OverflowError):
         print("Check site access, distribution names, roots and unique relative source directories.",
               file=sys.stderr)
