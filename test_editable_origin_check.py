@@ -1,4 +1,7 @@
 import json
+import os
+import stat
+from types import SimpleNamespace
 from pathlib import Path
 import subprocess
 import sys
@@ -44,6 +47,24 @@ class Tests(unittest.TestCase):
         path = self.site / "a,b.pth"
         path.write_bytes(content.encode("utf-8"))
         return path
+
+    def test_hidden_flags(self):
+        self.assertTrue(check.hidden_pth(SimpleNamespace(st_flags=stat.UF_HIDDEN)))
+        self.assertTrue(check.hidden_pth(SimpleNamespace(st_file_attributes=2)))
+        self.assertFalse(check.hidden_pth(SimpleNamespace(st_flags=1, st_file_attributes=32)))
+        self.assertFalse(check.hidden_pth(SimpleNamespace()))
+
+    @unittest.skipUnless(os.name == "nt", "Windows file attributes")
+    def test_hidden_editable(self):
+        path = self.pth(str(self.root))
+        subprocess.run(["attrib.exe", "+H", path], check=True)
+        try:
+            self.status("match")
+            for flags in (["--static-pth"], ["--source", "demo-app", "."]):
+                self.assertIn(b"hidden-pth", self.run_cli(1, *flags))
+        finally:
+            subprocess.run(["attrib.exe", "-H", path], check=True)
+        self.run_cli(0, "--static-pth")
 
     def test_source_nested(self):
         nested = self.root / "src" / "acme"

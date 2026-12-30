@@ -86,6 +86,11 @@ def read_local(file, limit):
     return data.decode("utf-8-sig")
 
 
+def hidden_pth(metadata):
+    return bool(getattr(metadata, "st_flags", 0) & stat.UF_HIDDEN or
+                getattr(metadata, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_HIDDEN)
+
+
 def static_paths(info, root, sources=None):
     try:
         record = read_local(info / "RECORD", 8 * 1024 * 1024)
@@ -106,7 +111,11 @@ def static_paths(info, root, sources=None):
     folders = {}
     for name in sorted(names):
         try:
-            text = read_local(info.parent / name, 65536)
+            path = info.parent / name
+            metadata = path.lstat()
+            if stat.S_ISREG(metadata.st_mode) and hidden_pth(metadata):
+                return "hidden-pth"
+            text = read_local(path, 65536)
         except FileNotFoundError:
             return "missing-pth"
         for line in io.StringIO(text, newline=None):

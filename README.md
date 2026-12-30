@@ -81,6 +81,17 @@ Use trusted local files only.
 Missing records, absent declarations and deleted files produce
 `no-record`, `no-pth` and `missing-pth` respectively. Other findings
 include `empty-pth`, `outside-root` and `missing-directory`.
+
+`hidden-pth` means a recorded .pth file has the Windows hidden attribute
+or the macOS hidden flag. Python can skip it even when its name and
+contents look correct. See [uv #16977](https://github.com/astral-sh/uv/issues/16977).
+In a trusted environment, run the affected interpreter with
+`python -v -c "import demo"` (replace `demo` with your module) and look
+for `Skipping hidden .pth file`. Check sync settings and consider
+recreating the environment outside a synced directory. The static
+check flags any such file regardless of interpreter version or redundant
+paths. It never changes attributes. Dot-prefixed names are ignored.
+
 Use UTF-8 RECORD files up to 8 MiB and UTF-8 .pth files up to 64 KiB.
 Malformed input can give `invalid-metadata`.
 
